@@ -17,12 +17,18 @@ import {
   parseKnowledgeComments,
   validateKnowledgeAnnotations,
 } from "../../comments/knowledge-comments.js";
+import {
+  extractModifiedLineNumbers,
+  findUncoveredModifiedFunctions,
+} from "../../comments/function-gate.js";
 import { CodeKnowledgeGraphStore } from "../../storage/sqlite-store.js";
 import { normalizeRelPath, resolveContainedPath } from "../../security/guards.js";
 import { detectLanguage, isTestFilePath } from "../../parsers/source-parser.js";
 
 const NON_COMMENTABLE_EXTENSIONS = new Set([".json", ".lock", ".env", ".txt", ".csv", ".svg"]);
 const DOC_OR_FORMATTING_ONLY_EXTENSIONS = new Set([".md", ".mdx", ".txt", ".css", ".scss"]);
+
+export { extractModifiedLineNumbers, findUncoveredModifiedFunctions };
 
 export function handleCodeIndex(args = {}) {
   const projectDir = args.projectDir || process.cwd();
@@ -168,6 +174,28 @@ export function evaluateBugFixKnowledgeGate({
             ? `Modified non-commentable file '${relPath}' lacks a sidecar @zettly-code knowledge record in engineering/zettly-code-sidecars/*.json.`
             : `Modified source file '${relPath}' lacks a valid @zettly-code comment with @zettly-code <ID> and @purpose.`,
       });
+    }
+
+    // Function/method-level check: a class-level @zettly-code alone must not mask undocumented modified methods.
+    if (!NON_COMMENTABLE_EXTENSIONS.has(ext) && hasRequiredAnnotation) {
+      const content = fs.readFileSync(contained.absPath, "utf8");
+      const uncoveredFns = findUncoveredModifiedFunctions({
+        resolvedRoot,
+        relPath,
+        content,
+        fileAnnotations,
+        isBugFixTask,
+      });
+      for (const fn of uncoveredFns) {
+        findings.push({
+          code: "MISSING_FUNCTION_KNOWLEDGE_COMMENT",
+          severity: "error",
+          file: relPath,
+          symbol: fn.name,
+          line: fn.line,
+          message: `Modified ${fn.kind} '${fn.name}' (${relPath}:${fn.line}) lacks a function-level @zettly-code annotation. Add @zettly-code directly above '${fn.name}' (class-level annotations alone do not cover modified methods).`,
+        });
+      }
     }
   }
 
